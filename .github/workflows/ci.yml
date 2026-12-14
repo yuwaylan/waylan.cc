@@ -1,0 +1,127 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run check
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Production build
+        run: npm run build
+
+      - name: Audit production and development dependencies
+        run: |
+          npm audit --audit-level=high
+          npm audit --omit=dev --audit-level=high
+
+      - name: Verify production build artifacts
+        run: |
+          set -euo pipefail
+          # @astrojs/vercel does not implement `astro preview`. Check the Vercel build output directly.
+          test -f .vercel/output/static/index.html
+          test -f .vercel/output/static/archive/index.html
+          test -f .vercel/output/static/privacy/index.html
+          test -f .vercel/output/static/work/vtuber/index.html
+          test -f .vercel/output/static/404.html
+          test -f .vercel/output/static/sitemap.xml
+          test -f .vercel/output/static/robots.txt
+          test -f .vercel/output/static/favicon.svg
+          test ! -e .vercel/output/static/work/be-water
+          grep -q 'https://waylan.cc/' .vercel/output/static/sitemap.xml
+          grep -q '/work/vtuber/' .vercel/output/static/sitemap.xml
+          if grep -q 'be-water' .vercel/output/static/sitemap.xml; then
+            echo 'withheld project leaked into sitemap' >&2
+            exit 1
+          fi
+          grep -q 'Sitemap: https://waylan.cc/sitemap.xml' .vercel/output/static/robots.txt
+          test -f .vercel/output/functions/_render.func/.vercel/output/server/entry.mjs
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          const cfg = JSON.parse(readFileSync('.vercel/output/config.json', 'utf8'));
+          const expect = {
+            '^/work/laishangke$': '/#experience',
+            '^/work/tribal-e$': '/#experience',
+            '^/work/certification-system$': '/#other',
+          };
+          for (const [src, location] of Object.entries(expect)) {
+            const route = cfg.routes.find((item) => item.src === src);
+            if (!route || route.status !== 301 || route.headers?.Location !== location) {
+              console.error('missing redirect', src);
+              process.exit(1);
+            }
+          }
+          const vc = JSON.parse(
+            readFileSync('.vercel/output/functions/_render.func/.vc-config.json', 'utf8'),
+          );
+          if (vc.runtime !== 'nodejs24.x') {
+            console.error('unexpected runtime', vc.runtime);
+            process.exit(1);
+          }
+          JS
+
+      - name: Smoke tests against local PGlite
+        run: |
+          set -euo pipefail
+          node <<'JS'
+          const fs = require('node:fs');
+          const crypto = require('node:crypto');
+          const hex = () => crypto.randomBytes(32).toString('hex');
+          fs.writeFileSync(
+            '.env',
+            [
+              'SITE_URL=http://127.0.0.1:4321',
+              'LOCAL_DEVELOPMENT=true',
+              'DATABASE_URL=',
+              `SESSION_SECRET=${hex()}`,
+              `IP_ENCRYPTION_KEY=${hex()}`,
+              `CRON_SECRET=${hex()}`,
+              'ANALYTICS_RETENTION_DAYS=30',
+              'ADMIN_GITHUB_ID=29536621',
+              'GITHUB_CLIENT_ID=',
+              'GITHUB_CLIENT_SECRET=',
+            ].join('\n') + '\n',
+            { mode: 0o600 },
+          );
+          JS
+          npm run dev > /tmp/astro-dev.log 2>&1 &
+          echo $! > /tmp/astro-dev.pid
+          cleanup() { kill "$(cat /tmp/astro-dev.pid)" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          for _ in $(seq 1 60); do
+            if curl -fsS -o /dev/null http://127.0.0.1:4321/; then
+              break
+            fi
+            sleep 2
+          done
+          curl -fsS -o /dev/null http://127.0.0.1:4321/
+          npm run test:smoke
