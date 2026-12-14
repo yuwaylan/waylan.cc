@@ -1,0 +1,13 @@
+{
+  "name": "tar-node-pre-gyp-compat",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Adapts the tar calls in @mapbox/node-pre-gyp@2.0.3 to tar 8. This package does not parse archives.",
+  "main": "index.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "tar8": "npm:tar@8.1.8"
+  }
+}

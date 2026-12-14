@@ -10,18 +10,24 @@ const post = (path, body, headers = {}) =>
     body: JSON.stringify(body),
   });
 let count = 0;
-for (const path of [
-  '/',
-  '/archive/',
-  '/work/be-water/',
-  '/work/vtuber/',
-  '/privacy/',
-  '/sitemap.xml',
-]) {
+for (const path of ['/', '/archive/', '/work/vtuber/', '/privacy/', '/sitemap.xml']) {
   const r = await request(path);
   assert.equal(r.status, 200, path);
   count++;
 }
+const sitemap = await (await request('/sitemap.xml')).text();
+assert.match(sitemap, /https:\/\/waylan\.cc\//);
+assert.equal(sitemap.includes('/work/be-water/'), false);
+count++;
+const hidden = await request('/work/be-water/');
+assert.equal(hidden.status, 404);
+assert.match(hidden.headers.get('x-robots-tag') ?? '', /noindex/i);
+assert.match(hidden.headers.get('cache-control') ?? '', /no-store/i);
+count++;
+const hiddenImage = await request('/images/be-nearby.webp');
+assert.equal(hiddenImage.status, 404);
+assert.match(hiddenImage.headers.get('x-robots-tag') ?? '', /noindex/i);
+count++;
 assert.equal((await request('/admin/')).status, 302);
 count++;
 assert.equal((await request('/api/admin/stats')).status, 401);
